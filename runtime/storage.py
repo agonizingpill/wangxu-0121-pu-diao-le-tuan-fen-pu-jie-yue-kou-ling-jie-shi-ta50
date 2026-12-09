@@ -29,18 +29,23 @@ def statements(path):
 def initialize(conn):
     schema = DOMAIN / "schema.sql"
     migrations = sorted((DOMAIN / "migrations").glob("*.sql"))
+    expected = [("schema:domain", schema), *((f"schema:{p.name}", p) for p in migrations)]
     known = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_metadata'"
     ).fetchone()
-    if known and not migrations and conn.execute(
-        "SELECT 1 FROM service_metadata WHERE name='schema:domain'"
-    ).fetchone():
-        return
+    if known is not None:
+        applied = {
+            row[0] for row in conn.execute("SELECT name FROM service_metadata")
+        }
+        # A fully initialized store needs no write transaction or DDL on the
+        # per-command connection; this keeps high-frequency reads fast.
+        if all(key in applied for key, path in expected if path.is_file()):
+            return
     conn.execute("BEGIN IMMEDIATE")
     try:
         for sql in statements(BASE / "runtime" / "schema.sql"):
             conn.execute(sql)
-        for key, path in [("schema:domain", schema), *((f"schema:{p.name}", p) for p in migrations)]:
+        for key, path in expected:
             if not path.is_file() or conn.execute(
                 "SELECT 1 FROM service_metadata WHERE name=?", (key,),
             ).fetchone():

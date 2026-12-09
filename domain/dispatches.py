@@ -130,3 +130,23 @@ def available(conn, body, role):
             if len(entries) >= maximum:
                 break
     return {"entries": entries, "after": entries[-1]["ref"] if len(entries) == maximum else None}
+
+
+def claim(conn, body, role="operator"):
+    """Concurrency-safe last-copy handover backed by the claim ledger.
+
+    Thin facade over :mod:`domain.claims` so callers that look for the
+    领谱 operation next to the 发谱回执 aggregate keep working.
+    """
+    from domain import claims as claims_module
+    return claims_module.claim(conn, body, role)
+
+
+def claim_status(conn, body, role="viewer"):
+    from domain import claims as claims_module
+    return claims_module.status(conn, body, role)
+
+
+def claim_board(conn, body, role="viewer"):
+    from domain import claims as claims_module
+    return claims_module.board(conn, body, role)

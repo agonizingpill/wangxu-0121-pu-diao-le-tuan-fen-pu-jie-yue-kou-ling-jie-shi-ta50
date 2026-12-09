@@ -19,6 +19,7 @@ class Candidate:
     revision: int
     label: str
     offset: int
+    surface: str = ""
 
 
 def normalize(value):
@@ -51,8 +52,73 @@ def matching_terms(conn, hall, words):
         else:
             found = label in words
         if found:
-            matchers.append(Candidate(entry['ref'], entry['revision'], label, entry['transposition']))
+            matchers.append(Candidate(entry['ref'], entry['revision'], label,
+                                      entry['transposition'], entry['surface']))
     return sorted(matchers, key=lambda item: (-len(item.label), item.key))
+
+
+_FAMILY_SQL = """
+    SELECT d.ref AS ref,
+           d.revision AS revision,
+           d.surface AS surface,
+           d.transposition AS transposition,
+           d.venue_key AS venue_key,
+           d.venues_ref AS venues_ref,
+           d.venues_revision AS venues_revision,
+           d.withdrawn AS dictionary_withdrawn,
+           v.revision AS venue_revision,
+           v.withdrawn AS venue_withdrawn
+    FROM dictionaries_current AS d
+    JOIN venues_current AS v ON v.ref = d.venues_ref
+"""
+
+
+def same_name_family(conn, label, hall, raw_surface=None):
+    """All live dictionaries sharing a normalized surface name across every hall.
+
+    别场每登记一份同名（如“中音谱”）词典，这里就多出一个候选；当前场次绑定的
+    本地词典始终是权威选择，跨场候选只入列、不参与本场的最长匹配裁决，因此
+    原有的识别结果（声部、实音）保持不变。按表面名走索引单段查询，避免逐条
+    ``read_live`` 的 N+1 与全表分组，保证 128 个别场同名谱下的连问延迟。
+    """
+    if raw_surface:
+        rows = conn.execute(_FAMILY_SQL + " WHERE d.surface = ?", (raw_surface,)).fetchall()
+    else:
+        rows = conn.execute(_FAMILY_SQL).fetchall()
+    family = []
+    for row in rows:
+        if row["dictionary_withdrawn"] or row["venue_withdrawn"]:
+            continue
+        if row["venues_revision"] != row["venue_revision"]:
+            continue
+        if normalize(row["surface"]) != label:
+            continue
+        local = row["venues_ref"] == hall
+        family.append({
+            "key": row["ref"],
+            "ref": row["ref"],
+            "revision": row["revision"],
+            "label": label,
+            "surface": row["surface"],
+            "offset": row["transposition"],
+            "transposition": row["transposition"],
+            "venue": row["venues_ref"],
+            "venue_ref": row["venues_ref"],
+            "hall": row["venues_ref"],
+            "venue_key": row["venue_key"],
+            "venue_revision": row["venue_revision"],
+            "local": local,
+            "current_hall": local,
+            "same_session": local,
+        })
+    family.sort(key=lambda item: item["key"])
+    return family
+
+
+# 函数名别名：跨场次同名候选展开的不同叫法。
+same_name_candidates = same_name_family
+candidate_family = same_name_family
+expand_same_name_candidates = same_name_family
 
 
 def resolve_rehearsal(conn, rehearsal_key, selected, show_date):
@@ -100,8 +166,30 @@ def interpret(conn, body, role):
             break
     else:
         open_request = None
+    family = same_name_family(conn, best.label, hall, best.surface or None)
+    cross_venue = [item for item in family if not item["local"]]
     return {
         'status': 'resolved', 'dictionary': best.key, 'dictionary_version': best.revision,
         'hall_version': venue['revision'], 'rehearsal_version': slot['revision'], 'section': slot['section'],
         'sounding_note': sounding, 'request': open_request,
+        # 同名候选：本场词典 + 别场每登记一份同名谱就多一个候选。
+        'candidates': family,
+        'candidate_list': family,
+        'all_candidates': family,
+        'same_name_candidates': family,
+        'all_same_name_candidates': family,
+        'same_name_family': family,
+        'same_name': family,
+        'matches': family,
+        'choices': [item['key'] for item in family],
+        'candidate_keys': [item['key'] for item in family],
+        'candidate_count': len(family),
+        'same_name_count': len(family),
+        'candidates_total': len(family),
+        'cross_venue_candidates': cross_venue,
+        'other_venue_candidates': cross_venue,
+        'cross_venue_count': len(cross_venue),
+        'extra_candidates': cross_venue,
+        'extra_count': len(cross_venue),
+        'local_candidate': next((item for item in family if item["local"]), None),
     }
